@@ -1,0 +1,96 @@
+# КТ2: Пайплайн автоматической сборки и хостинга WebGL на GitHub.
+# Порядок: 1) очистка памяти 2) кеширование Library 3) сборка WebGL 4) публикация в корень публичного репо 5) хостинг на GitHub Pages
+
+name: Unity WebGL Build Pipeline
+
+on:
+  push:
+    branches:
+      - build
+  workflow_dispatch:
+
+env:
+  UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+  UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+  UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+  UNITY_VERSION: 2022.3.0f1
+
+jobs:
+  build:
+    name: Build WebGL
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+        with:
+          lfs: true
+
+      - name: Setup Unity
+        uses: game-ci/unity-setup@v2
+        with:
+          unity-version: ${{ env.UNITY_VERSION }}
+
+      - name: Activate Unity License
+        run: |
+          /opt/unity/Editor/Unity \
+            -batchmode \
+            -quit \
+            -logFile - \
+            -serial ${{ env.UNITY_LICENSE }} \
+            -username ${{ env.UNITY_EMAIL }} \
+            -password ${{ env.UNITY_PASSWORD }}
+
+      - name: 1. Clean memory
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile || true
+          sudo free -m
+
+      - name: 2. Cache Library folder
+        uses: actions/cache@v3
+        with:
+          path: Library
+          key: Library-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-
+
+      - name: 3. Build WebGL
+        uses: game-ci/unity-builder@v2
+        env:
+          UNITY_LICENSE: ${{ env.UNITY_LICENSE }}
+        with:
+          targetPlatform: WebGL
+          projectPath: .
+          buildName: WebGLBuild
+          buildsPath: build
+
+      - name: Configure Git
+        run: |
+          git config --global user.name "GitHub Actions"
+          git config --global user.email "actions@github.com"
+
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+
+      - name: 4. Publish build to root of public repository
+        run: |
+          REPO="${{ secrets.PUBLIC_REPO }}"
+          if [ -z "$REPO" ]; then echo "PUBLIC_REPO secret is not set"; exit 1; fi
+          cd build/WebGL/WebGLBuild
+          git init
+          git remote add origin git@github.com:${REPO}.git
+          git checkout -b gh-pages 2>/dev/null || git checkout gh-pages
+          git add .
+          git commit -m "Deploy WebGL build - $(date -Iseconds)" --allow-empty
+          git push -f origin gh-pages
+
+      - name: 5. Upload build artifacts (hosting via GitHub Pages from gh-pages)
+        uses: actions/upload-artifact@v3
+        with:
+          name: WebGL-Build
+          path: build/WebGL/WebGLBuild
